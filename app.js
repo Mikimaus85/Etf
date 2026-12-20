@@ -20,13 +20,21 @@ function leererZustand() {
     rate: 150,
     mindest: 1,
     monate: 12,
-    frei: null
+    frei: null,
+    pausiert: {},
+    grenze: null,
+    zukunft: { zieldatum: "", szenario: 5, inflation: 2, real: false, plan: "aktuell", neueRate: 200, abMonat: 0, dynamik: 0, renditen: {} }
   };
 }
 function laden() {
   try {
     const t = localStorage.getItem(SPEICHER);
-    if (t) { return Object.assign(leererZustand(), JSON.parse(t)); }
+    if (t) {
+      const z = Object.assign(leererZustand(), JSON.parse(t));
+      z.zukunft = Object.assign(leererZustand().zukunft, z.zukunft || {});
+      z.pausiert = z.pausiert || {};
+      return z;
+    }
   } catch (e) { /* Speicher nicht verfügbar */ }
   return leererZustand();
 }
@@ -125,6 +133,24 @@ function ueberschneidung(a, b) {
 }
 
 // ---------- Sparraten-Rechner ----------
+// Positionen, die nach deinen Regeln diesen Monat nichts bekommen
+function pausenGruende() {
+  const g = {};
+  HAUPT_IDS.forEach(function (id) { if (zustand.pausiert[id]) g[id] = "von dir pausiert"; });
+  if (zustand.grenze !== null && zustand.grenze !== "" && zustand.grenze >= 0) {
+    ["robotics", "security", "spacex"].forEach(function (id) {
+      const u = ueberschneidung(id, "world");
+      if (u.wert >= zustand.grenze && !g[id]) g[id] = "Überschneidung mit MSCI World " + u.text + " ≥ Grenze " + pz(zustand.grenze);
+    });
+  }
+  return g;
+}
+function monatsplan(werte, rate) {
+  const pausen = pausenGruende();
+  const ziele = Object.assign({}, aktuelleZiele());
+  Object.keys(pausen).forEach(function (id) { ziele[id] = 0; });
+  return verteileNachZiel(werte, ziele, rate, zustand.mindest);
+}
 function verteileNachZiel(werte, ziele, rate, mindest) {
   const ids = HAUPT_IDS.filter(function (id) { return (ziele[id] || 0) > 0; });
   const zielSumme = ids.reduce(function (s, id) { return s + ziele[id]; }, 0);
@@ -133,7 +159,7 @@ function verteileNachZiel(werte, ziele, rate, mindest) {
   let aktiv = ids.slice();
   for (let runde = 0; runde < 10; runde++) {
     const zs = aktiv.reduce(function (s, id) { return s + ziele[id]; }, 0);
-    const T = HAUPT_IDS.reduce(function (s, id) { return s + (werte[id] || 0); }, 0) + rate;
+    const T = aktiv.reduce(function (s, id) { return s + (werte[id] || 0); }, 0) + rate;
     const luecke = {}; let lSum = 0;
     aktiv.forEach(function (id) { const d = Math.max(0, (ziele[id] / zs) * T - (werte[id] || 0)); luecke[id] = d; lSum += d; });
     const roh = {};
@@ -177,7 +203,7 @@ function kennzahlen(werte) {
 // ---------- Darstellung ----------
 function zeige() {
   document.getElementById("standZeile").textContent = "Marktdaten: " + MARKTDATEN.stand + " · Depot " + euro(gesamt());
-  const seiten = { depot: seiteDepot, ueber: seiteUeber, spar: seiteSpar, aend: seiteAend, kinder: seiteKinder };
+  const seiten = { depot: seiteDepot, ueber: seiteUeber, spar: seiteSpar, zukunft: seiteZukunft, aend: seiteAend, kinder: seiteKinder };
   document.getElementById("inhalt").innerHTML = seiten[aktiverTab]();
   document.querySelectorAll(".leiste button").forEach(function (b) { b.classList.toggle("aktiv", b.dataset.tab === aktiverTab); });
 }
@@ -194,6 +220,19 @@ function seiteDepot() {
   html += '<div class="karte"><div class="klein">Gesamtwert</div><div class="gross">' + euro(S) + '</div>' +
     '<div class="klein">Laufende Kosten (TER) ca. <b>' + euro(kosten) + '</b> pro Jahr · Sparplan aktuell <b>' + euro(sparSumme) + '</b> / Monat</div></div>';
 
+  if (S > 0) {
+    const plan = monatsplan(werteJetzt(), zustand.rate);
+    const pausen = pausenGruende();
+    html += '<h2>Dein Monatsplan</h2><div class="karte"><div class="klein" style="margin-bottom:4px">So verteilen sich ' + euro(zustand.rate) + ' nach deinen Regeln (Zielgewichtung, Pausen, Überschneidungsgrenze):</div>';
+    HAUPT_IDS.forEach(function (id) {
+      const neu = plan[id] || 0, alt = pos(id).spar, d = neu - alt;
+      if (!neu && !alt && !pausen[id]) return;
+      html += '<div class="zeile"><div class="links"><div class="name">' + esc(P[id].kurz) + '</div><div class="klein">' +
+        (pausen[id] ? '<span class="gelb">pausiert: ' + esc(pausen[id]) + "</span>" : "bisher " + euro(alt)) + '</div></div>' +
+        '<div class="rechts"><b>' + euro(neu) + '</b><div class="klein ' + (d > 0 ? "gruen" : d < 0 ? "rot" : "") + '">' + (d === 0 ? "wie bisher" : (d > 0 ? "+" : "") + euro(d)) + "</div></div></div>";
+    });
+    html += '<button class="knopf" onclick="zuTab(\'spar\')">Regeln ändern</button></div>';
+  }
   html += '<h2>Positionen</h2><div class="karte">';
   zustand.depot.forEach(function (p) {
     const pr = P[p.id]; const anteil = S ? p.wert / S * 100 : 0;
@@ -288,14 +327,17 @@ function seiteSpar() {
     HAUPT_IDS.forEach(function (id) {
       const ist = pos(id).wert / S * 100;
       html += '<div class="zeile"><div class="links"><div class="name">' + esc(P[id].kurz) + '</div><div class="klein">Ist ' + pz(ist) + '</div>' +
-        '<div class="balken zwei"><div style="width:' + ist.toFixed(1) + '%"></div><span class="ziel" style="left:' + Math.min(100, ziele[id] || 0).toFixed(1) + '%"></span></div></div>' +
+        '<div class="balken zwei"><div style="width:' + ist.toFixed(1) + '%"></div><span class="ziel" style="left:' + Math.min(100, ziele[id] || 0).toFixed(1) + '%"></span></div>' +
+        '<label class="klein" style="display:flex;align-items:center;gap:6px;margin-top:6px"><input type="checkbox" ' + (zustand.pausiert[id] ? "checked" : "") + ' onchange="setzePause(\'' + id + '\', this.checked)"> nicht mehr besparen</label></div>' +
         '<div class="rechts"><input class="eingabe-klein" style="width:76px!important" type="number" inputmode="decimal" step="0.5" value="' + (ziele[id] || 0) + '" onchange="setzeZiel(\'' + id + '\', this.value)"> %</div></div>';
     });
+    html += '<div class="karte" style="background:#1c1c1e;margin-top:10px"><h3>Regel gegen Überschneidung</h3><div class="klein">Themen-ETFs (Robotics, Digital Security) und SpaceX automatisch pausieren, sobald ihre bekannte Überschneidung mit dem MSCI World diese Grenze erreicht. Leer lassen = Regel aus.</div>' +
+      '<label class="feld">Grenze in %</label><input type="number" inputmode="decimal" placeholder="z. B. 15" value="' + (zustand.grenze === null ? "" : zustand.grenze) + '" onchange="setzeGrenze(this.value)"></div>';
     html += '<div class="klein" style="margin-top:8px">Summe: <b class="' + (Math.abs(summe - 100) < 0.05 ? "gruen" : "rot") + '">' + pz(summe) + "</b>" +
       (Math.abs(summe - 100) >= 0.05 ? " – sollte 100 % sein (wird sonst anteilig umgerechnet)" : "") + '</div>' +
       '<label class="feld">Mindestbetrag pro Position (€)</label><input type="number" inputmode="decimal" value="' + zustand.mindest + '" onchange="setzeFeld(\'mindest\', this.value)">' +
       '<button class="knopf" onclick="zieleZuruecksetzen()">Ziele = aktuelle Aufteilung</button></div>';
-    betraege = verteileNachZiel(werteJetzt(), ziele, rate, zustand.mindest);
+    betraege = monatsplan(werteJetzt(), rate);
   } else {
     if (!zustand.frei) { zustand.frei = {}; zustand.depot.forEach(function (p) { zustand.frei[p.id] = p.spar; }); }
     const summe = HAUPT_IDS.reduce(function (s, id) { return s + (zustand.frei[id] || 0); }, 0);
@@ -338,6 +380,139 @@ function anteilVon(k, name) { return k.alle[name] === undefined ? null : k.alle[
 function zeileK(t, a, b, c) {
   function f(x) { return x === null ? "–" : pz(x); }
   return "<tr><td>" + esc(t) + "</td><td>" + f(a) + "</td><td>" + f(b) + "</td><td><b>" + f(c) + "</b></td></tr>";
+}
+
+
+// ---------- Zukunft: Simulation bis Zieldatum ----------
+function monateBis(datum) {
+  const z = new Date(datum); if (isNaN(z)) return 0;
+  const j = new Date();
+  return Math.max(0, (z.getFullYear() - j.getFullYear()) * 12 + (z.getMonth() - j.getMonth()) - (z.getDate() < j.getDate() ? 1 : 0));
+}
+// Rate im Monat m (1 = nächster Monat), mit Erhöhung ab Monat und jährlicher Dynamik
+function rateIm(m, basis, mitErhoehung) {
+  const zk = zustand.zukunft;
+  let r = basis;
+  if (mitErhoehung && m > zk.abMonat) {
+    r = zk.neueRate;
+    const jahre = Math.floor((m - zk.abMonat - 1) / 12);
+    r = r * Math.pow(1 + zk.dynamik / 100, jahre);
+  }
+  return r;
+}
+function simuliere(rendite, mitErhoehung) {
+  const zk = zustand.zukunft;
+  const n = monateBis(zk.zieldatum);
+  const w = werteJetzt();
+  const anteile = {}; const sparSumme = zustand.depot.reduce(function (s, p) { return s + p.spar; }, 0);
+  zustand.depot.forEach(function (p) { anteile[p.id] = sparSumme ? p.spar / sparSumme : 0; });
+  const basis = sparSumme || zustand.rate;
+  const verlauf = [{ m: 0, wert: gesamt(), ein: gesamt() }];
+  let ein = gesamt();
+  for (let m = 1; m <= n; m++) {
+    HAUPT_IDS.forEach(function (id) {
+      const r = zk.renditen[id] !== undefined ? zk.renditen[id] : rendite;
+      w[id] = (w[id] || 0) * Math.pow(1 + r / 100, 1 / 12);
+    });
+    const rate = rateIm(m, zk.plan === "regeln" ? zustand.rate : basis, mitErhoehung);
+    let betr;
+    if (zk.plan === "regeln") {
+      const p = monatsplan(w, Math.round(rate));
+      betr = p;
+    } else {
+      betr = {}; HAUPT_IDS.forEach(function (id) { betr[id] = rate * anteile[id]; });
+    }
+    HAUPT_IDS.forEach(function (id) { w[id] += betr[id] || 0; ein += betr[id] || 0; });
+    if (m % 12 === 0 || m === n) verlauf.push({ m: m, wert: HAUPT_IDS.reduce(function (s, id) { return s + w[id]; }, 0), ein: ein });
+  }
+  return { werte: w, verlauf: verlauf, monate: n, eingezahlt: ein };
+}
+function kaufkraft(wert, monate) {
+  const zk = zustand.zukunft;
+  return zk.real ? wert / Math.pow(1 + zk.inflation / 100, monate / 12) : wert;
+}
+function diagramm(reihen, n) {
+  const B = 600, H = 260, L = 58, R = 10, O = 12, U = 28;
+  let max = 0; reihen.forEach(function (r) { r.punkte.forEach(function (p) { max = Math.max(max, p.y); }); });
+  max = max || 1;
+  const stufe = Math.pow(10, Math.floor(Math.log10(max)));
+  const schritt = [1, 2, 2.5, 5, 10].map(function (f) { return f * stufe; }).find(function (s2) { return max / s2 <= 5; }) || stufe * 10;
+  const oben = Math.ceil(max / schritt) * schritt;
+  function x(m) { return L + (B - L - R) * (n ? m / n : 0); }
+  function y(v) { return O + (H - O - U) * (1 - v / oben); }
+  let svg = '<svg viewBox="0 0 ' + B + " " + H + '" style="width:100%;height:auto;display:block" role="img" aria-label="Verlauf des Depotwerts">';
+  for (let v = 0; v <= oben + 1; v += schritt) {
+    svg += '<line x1="' + L + '" x2="' + (B - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#2a2a2c"/>' +
+      '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" fill="#8e8e93" font-size="12" text-anchor="end">' + kurzEuro(v) + "</text>";
+  }
+  const jahr0 = new Date().getFullYear();
+  const jahre = Math.ceil(n / 12); const tick = jahre > 20 ? 5 : jahre > 8 ? 2 : 1;
+  for (let j = 0; j <= jahre; j += tick) {
+    svg += '<text x="' + x(Math.min(n, j * 12)) + '" y="' + (H - 8) + '" fill="#8e8e93" font-size="12" text-anchor="middle">' + (jahr0 + j) + "</text>";
+  }
+  reihen.forEach(function (r) {
+    svg += '<polyline fill="none" stroke="' + r.farbe + '" stroke-width="' + (r.dick ? 3 : 2) + '"' + (r.strich ? ' stroke-dasharray="6 5"' : "") + ' points="' +
+      r.punkte.map(function (p) { return x(p.x).toFixed(1) + "," + y(p.y).toFixed(1); }).join(" ") + '"/>';
+  });
+  return svg + "</svg>";
+}
+function kurzEuro(v) {
+  if (v >= 1e6) return (v / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " Mio";
+  if (v >= 1e3) return (v / 1e3).toLocaleString("de-DE", { maximumFractionDigits: 0 }) + " T€";
+  return Math.round(v) + " €";
+}
+function seiteZukunft() {
+  const zk = zustand.zukunft;
+  let html = '<div class="karte klein hinweis">Alle Zahlen hier sind <b>Rechenbeispiele</b> mit einer angenommenen Rendite, keine Vorhersage. Wie sich die Märkte entwickeln, weiß niemand. Darum zeigt die App drei Szenarien nebeneinander.</div>';
+  html += '<div class="karte"><div class="raster2"><div><label class="feld">Bis wann?</label><input type="date" value="' + esc(zk.zieldatum) + '" onchange="setzeZukunft(\'zieldatum\', this.value)"></div>' +
+    '<div><label class="feld">Hauptszenario Rendite p.a. (%)</label><input type="number" inputmode="decimal" step="0.5" value="' + zk.szenario + '" onchange="setzeZukunft(\'szenario\', this.value)"></div></div>' +
+    '<div class="raster2"><div><label class="feld">Inflation p.a. (%)</label><input type="number" inputmode="decimal" step="0.5" value="' + zk.inflation + '" onchange="setzeZukunft(\'inflation\', this.value)"></div>' +
+    '<div><label class="feld">Anzeige</label><div class="segment" style="margin:0"><button class="' + (zk.real ? "" : "aktiv") + '" onclick="setzeZukunft(\'real\', 0)">Nominal</button><button class="' + (zk.real ? "aktiv" : "") + '" onclick="setzeZukunft(\'real\', 1)">Heutige Kaufkraft</button></div></div></div>' +
+    '<label class="feld">Verteilung der Sparrate</label><div class="segment" style="margin:0"><button class="' + (zk.plan === "aktuell" ? "aktiv" : "") + '" onclick="setzeZukunft(\'plan\', \'aktuell\')">Aktueller Sparplan</button><button class="' + (zk.plan === "regeln" ? "aktiv" : "") + '" onclick="setzeZukunft(\'plan\', \'regeln\')">Nach meinen Regeln</button></div></div>';
+  if (!zk.zieldatum) return html + '<div class="karte klein">Bitte ein Datum eintragen.</div>';
+  if (!gesamt()) return html + '<div class="karte klein">Bitte zuerst im Tab „Depot“ Werte eintragen.</div>';
+
+  const n = monateBis(zk.zieldatum);
+  const lo = Math.max(0, zk.szenario - 2), hi = zk.szenario + 2;
+  const sims = [lo, zk.szenario, hi].map(function (r) { return { r: r, s: simuliere(r, false) }; });
+  const haupt = sims[1].s;
+  const endHaupt = kaufkraft(haupt.verlauf[haupt.verlauf.length - 1].wert, n);
+  html += '<div class="karte"><div class="klein">Gesamtdepot am ' + new Date(zk.zieldatum).toLocaleDateString("de-DE") + " (in " + Math.floor(n / 12) + " Jahren, " + (n % 12) + " Monaten) bei " + pz(zk.szenario) + ' p.a.</div>' +
+    '<div class="gross">' + euro(endHaupt) + '</div><div class="klein">eingezahlt insgesamt ' + euro(haupt.eingezahlt) + (zk.real ? " · in heutiger Kaufkraft bei " + pz(zk.inflation) + " Inflation" : "") + '</div>' +
+    '<div style="margin-top:12px;max-width:640px">' + diagramm([
+      { farbe: "#3a3a3c", strich: true, punkte: haupt.verlauf.map(function (p) { return { x: p.m, y: kaufkraft(p.ein, p.m) }; }) },
+      { farbe: "#4f8cff", punkte: sims[0].s.verlauf.map(function (p) { return { x: p.m, y: kaufkraft(p.wert, p.m) }; }) },
+      { farbe: "#34c759", dick: true, punkte: haupt.verlauf.map(function (p) { return { x: p.m, y: kaufkraft(p.wert, p.m) }; }) },
+      { farbe: "#ffd60a", punkte: sims[2].s.verlauf.map(function (p) { return { x: p.m, y: kaufkraft(p.wert, p.m) }; }) }
+    ], n) + '</div><div class="klein" style="margin-top:6px"><span style="color:#ffd60a">━</span> ' + pz(hi) + ' &nbsp; <span class="gruen">━</span> ' + pz(zk.szenario) + ' &nbsp; <span style="color:#4f8cff">━</span> ' + pz(lo) + ' &nbsp; <span style="color:#8e8e93">┅</span> eingezahlt</div>' +
+    '<div class="wrap" style="margin-top:10px"><table class="matrix"><tr><th>Szenario</th><th>Endwert</th><th>davon Ertrag</th></tr>' +
+    sims.map(function (x) {
+      const e = kaufkraft(x.s.verlauf[x.s.verlauf.length - 1].wert, n);
+      return "<tr><td>" + pz(x.r) + "</td><td><b>" + euro(e) + "</b></td><td>" + euro(e - kaufkraft(x.s.eingezahlt, n)) + "</td></tr>";
+    }).join("") + "</table></div></div>";
+
+  // je Position
+  html += '<h2>Je Position</h2><div class="karte"><div class="klein" style="margin-bottom:6px">Endwert im Hauptszenario. Du kannst pro Position eine eigene Annahme eintragen (leer = Hauptszenario).</div>';
+  HAUPT_IDS.forEach(function (id) {
+    html += '<div class="zeile"><div class="links"><div class="name">' + esc(P[id].kurz) + '</div><div class="klein">heute ' + euro(pos(id).wert) + '</div></div>' +
+      '<div class="rechts"><b>' + euro(kaufkraft(haupt.werte[id], n)) + '</b><div class="klein"><input class="eingabe-klein" style="width:64px!important;padding:4px 6px" type="number" inputmode="decimal" step="0.5" placeholder="' + zk.szenario + '" value="' + (zk.renditen[id] !== undefined ? zk.renditen[id] : "") + '" onchange="setzeRendite(\'' + id + '\', this.value)"> %</div></div></div>';
+  });
+  html += "</div>";
+
+  // Sparraten-Rechner
+  const mit = simuliere(zk.szenario, true);
+  const endMit = kaufkraft(mit.verlauf[mit.verlauf.length - 1].wert, n);
+  const basisRate = zk.plan === "regeln" ? zustand.rate : (zustand.depot.reduce(function (s, p) { return s + p.spar; }, 0) || zustand.rate);
+  html += '<h2>Was wäre, wenn ich mehr spare?</h2><div class="karte"><div class="klein">Heute: ' + euro(basisRate) + ' pro Monat</div>' +
+    '<label class="feld">Neue Sparrate: <b>' + euro(zk.neueRate) + '</b> / Monat</label><input type="range" min="0" max="1000" step="10" value="' + zk.neueRate + '" onchange="setzeZukunft(\'neueRate\', this.value)" oninput="this.previousElementSibling.querySelector(\'b\').textContent=Number(this.value).toLocaleString(\'de-DE\',{style:\'currency\',currency:\'EUR\'})">' +
+    '<div class="raster2"><div><label class="feld">Ab in … Monaten</label><input type="number" inputmode="numeric" value="' + zk.abMonat + '" onchange="setzeZukunft(\'abMonat\', this.value)"></div>' +
+    '<div><label class="feld">Jährliche Erhöhung (%)</label><input type="number" inputmode="decimal" step="0.5" value="' + zk.dynamik + '" onchange="setzeZukunft(\'dynamik\', this.value)"></div></div>' +
+    '<div class="wrap" style="margin-top:12px"><table class="matrix"><tr><th></th><th>Wie bisher</th><th>Mit neuer Rate</th></tr>' +
+    "<tr><td>Endwert (" + pz(zk.szenario) + ")</td><td>" + euro(endHaupt) + "</td><td><b>" + euro(endMit) + "</b></td></tr>" +
+    "<tr><td>Eingezahlt</td><td>" + euro(haupt.eingezahlt) + "</td><td>" + euro(mit.eingezahlt) + "</td></tr>" +
+    "<tr><td>Mehr am Ende</td><td>–</td><td class=\"gruen\"><b>+" + euro(endMit - endHaupt) + "</b></td></tr></table></div>" +
+    '<div class="klein" style="margin-top:8px">Die Erhöhung wird im Verhältnis deines gewählten Plans auf die Positionen verteilt.</div></div>';
+  return html;
 }
 
 function seiteAend() {
@@ -435,6 +610,11 @@ function setzeSpar(id, v) { pos(id).spar = zahl(v); speichern(); zeige(); }
 function setzeFeld(f, v) { zustand[f] = Math.max(0, zahl(v)); speichern(); zeige(); }
 function setzeModus(m) { zustand.sparModus = m; speichern(); zeige(); }
 function setzeZiel(id, v) { const z = aktuelleZiele(); zustand.ziele = Object.assign({}, z); zustand.ziele[id] = zahl(v); speichern(); zeige(); }
+function setzePause(id, an) { if (an) zustand.pausiert[id] = true; else delete zustand.pausiert[id]; speichern(); zeige(); }
+function setzeGrenze(v) { zustand.grenze = String(v).trim() === "" ? null : zahl(v); speichern(); zeige(); }
+function setzeZukunft(f, v) { zustand.zukunft[f] = (f === "zieldatum" || f === "plan") ? v : (f === "real" ? !!v : zahl(v)); speichern(); const y = window.scrollY; zeige(); window.scrollTo(0, y); }
+function setzeRendite(id, v) { if (String(v).trim() === "") delete zustand.zukunft.renditen[id]; else zustand.zukunft.renditen[id] = zahl(v); speichern(); const y = window.scrollY; zeige(); window.scrollTo(0, y); }
+function zuTab(t) { aktiverTab = t; zeige(); window.scrollTo(0, 0); }
 function zieleZuruecksetzen() { zustand.ziele = null; speichern(); zeige(); }
 function setzeFrei(id, v, neuZeichnen) {
   zustand.frei[id] = Math.round(zahl(v));
@@ -471,13 +651,16 @@ function jsonEinlesen(text) {
   if (d.ziele !== undefined) zustand.ziele = d.ziele;
   if (d.importe) zustand.importe = d.importe;
   if (d.rate) zustand.rate = zahl(d.rate);
+  if (d.zukunft) zustand.zukunft = Object.assign(zustand.zukunft, d.zukunft);
+  if (d.pausiert) zustand.pausiert = d.pausiert;
+  if (d.grenze !== undefined) zustand.grenze = d.grenze;
   speichern();
   const o = document.querySelector(".overlay"); if (o) o.remove();
   zeige();
   hinweis("Daten geladen.");
 }
 function sicherungsText() {
-  return JSON.stringify({ typ: "depotKompass", gespeichert: heute(), depot: zustand.depot, kinder: zustand.kinder, ziele: zustand.ziele, importe: zustand.importe, rate: zustand.rate }, null, 2);
+  return JSON.stringify({ typ: "depotKompass", gespeichert: heute(), depot: zustand.depot, kinder: zustand.kinder, ziele: zustand.ziele, importe: zustand.importe, rate: zustand.rate, zukunft: zustand.zukunft, pausiert: zustand.pausiert, grenze: zustand.grenze }, null, 2);
 }
 function jsonKopieren() {
   try { navigator.clipboard.writeText(sicherungsText()).then(function () { hinweis("Sicherung kopiert – z. B. in Notizen einfügen."); }, function () { hinweis("Kopieren nicht möglich."); }); }
