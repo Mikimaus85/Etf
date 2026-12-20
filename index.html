@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Depot Kompass">
+<meta name="theme-color" content="#000000">
+<title>Depot Kompass</title>
+<meta name="claude:search" content="Ein dunkles Depot-Werkzeug für ETF-Sparpläne auf dem Handy. Es zeigt Überschneidungen zwischen ETFs, die tatsächlich gehaltenen Firmen, Sektoren und Länder, verteilt eine monatliche Sparrate nach einer selbst gewählten Zielgewichtung und vergleicht Bestandslisten zwischen Datenständen. Ähnlich einem Portfolio-Tracker oder ETF-Overlap-Rechner.">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="kopf">
+  <div>
+    <h1>Depot Kompass</h1>
+    <div class="unter" id="standZeile"></div>
+  </div>
+  <button class="rund" id="infoKnopf" aria-label="Info">i</button>
+</header>
+
+<main id="inhalt"></main>
+
+<nav class="leiste">
+  <button data-tab="depot" class="aktiv"><span>◉</span>Depot</button>
+  <button data-tab="ueber"><span>◎</span>Überschneid.</button>
+  <button data-tab="spar"><span>€</span>Sparrate</button>
+  <button data-tab="aend"><span>↻</span>Änderungen</button>
+  <button data-tab="kinder"><span>★</span>Kinder</button>
+</nav>
+
+<input type="file" id="dateiWahl" accept=".csv,.txt,.json" hidden>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
